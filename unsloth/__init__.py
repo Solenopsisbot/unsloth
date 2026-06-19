@@ -34,9 +34,9 @@ if platform.system() == "Windows":
 
 
 def _is_mlx_available():
-    # Transitional import barrier: keep non-Apple-Silicon imports from touching
-    # unsloth_zoo until unsloth_zoo.mlx is import-safe on GPU hosts. Then this
-    # can collapse back to the centralized zoo runtime call below.
+    # MLX path is gated on Apple Silicon + an importable `mlx`. The actual
+    # implementation lives *in-tree* under `unsloth.mlx` (this fork replaces the
+    # external `unsloth_zoo.mlx` dependency so the MLX backend is self-contained).
     if (
         os.environ.get("UNSLOTH_FORCE_GPU_PATH", "0") == "1"
         or platform.system() != "Darwin"
@@ -45,7 +45,7 @@ def _is_mlx_available():
     ):
         return False
     try:
-        from unsloth_zoo.mlx import is_mlx_available
+        from unsloth.mlx.runtime import is_mlx_available
     except ImportError:
         return False
     return is_mlx_available()
@@ -55,41 +55,36 @@ def _is_mlx_available():
 _IS_MLX = _is_mlx_available()
 
 if _IS_MLX:
+    # In-tree, torch-free MLX backend.
+    from unsloth.mlx.loader import FastMLXModel
+    from unsloth.mlx.trainer import MLXTrainer, MLXTrainingConfig, TrainStats
+    from unsloth.mlx.data import SFTDataset
+    from unsloth.mlx.export import (
+        merge_lora,
+        save_pretrained_merged,
+        save_pretrained_gguf,
+    )
+    from unsloth.mlx import runtime as _mlx_runtime
+
+    # Best-effort raw-text dataprep helpers (torch-free); optional on MLX.
     try:
-        import unsloth_zoo
-    except ImportError as _e:
-        raise ImportError(
-            "Unsloth: MLX support requires `unsloth-zoo` with MLX modules. "
-            "Reinstall with `pip install unsloth-zoo` or rerun install.sh."
-        ) from _e
-    # An older unsloth-zoo satisfies `import unsloth_zoo` but lacks the
-    # mlx.trainer / mlx.loader submodules. Surface a friendly install hint
-    # instead of a raw ImportError on the submodule path.
-    try:
-        from unsloth_zoo.mlx.trainer import MLXTrainer, MLXTrainingConfig
-        from unsloth_zoo.mlx.loader import FastMLXModel
-    except ImportError as _e:
-        raise ImportError(
-            "Unsloth: MLX support requires an unsloth-zoo build that includes "
-            "`unsloth_zoo.mlx.trainer` and `unsloth_zoo.mlx.loader`. Upgrade with "
-            "`pip install -U unsloth-zoo` or rerun install.sh."
-        ) from _e
+        from pathlib import Path as _Path
 
-    # Load raw_text helpers without executing dataprep/__init__.py, which
-    # imports synthetic.py -> torch and would defeat the torch-free MLX path.
-    from pathlib import Path as _Path
+        _raw_text_path = _Path(__file__).resolve().parent / "dataprep" / "raw_text.py"
+        _raw_text_spec = importlib.util.spec_from_file_location(
+            "unsloth._mlx_raw_text", _raw_text_path
+        )
+        if _raw_text_spec is not None and _raw_text_spec.loader is not None:
+            _raw_text = importlib.util.module_from_spec(_raw_text_spec)
+            _raw_text_spec.loader.exec_module(_raw_text)
+            RawTextDataLoader = getattr(_raw_text, "RawTextDataLoader", None)
+            TextPreprocessor = getattr(_raw_text, "TextPreprocessor", None)
+            del _raw_text, _raw_text_spec, _raw_text_path, _Path
+    except Exception:
+        RawTextDataLoader = None
+        TextPreprocessor = None
 
-    _raw_text_path = _Path(__file__).resolve().parent / "dataprep" / "raw_text.py"
-    _raw_text_spec = importlib.util.spec_from_file_location("unsloth._mlx_raw_text", _raw_text_path)
-    if _raw_text_spec is None or _raw_text_spec.loader is None:
-        raise ImportError("Unsloth: could not load MLX raw_text dataprep helpers.")
-    _raw_text = importlib.util.module_from_spec(_raw_text_spec)
-    _raw_text_spec.loader.exec_module(_raw_text)
-    RawTextDataLoader = _raw_text.RawTextDataLoader
-    TextPreprocessor = _raw_text.TextPreprocessor
-    del _raw_text, _raw_text_spec, _raw_text_path, _Path
-
-    __version__ = unsloth_zoo.__version__
+    __version__ = "2026.6.6-mlx"
     DEVICE_TYPE = "mlx"
 
     class FastLanguageModel:
@@ -105,15 +100,15 @@ if _IS_MLX:
         def for_inference(*args, **kwargs):
             return args[0] if args else None
 
+        @staticmethod
+        def for_training(*args, **kwargs):
+            return args[0] if args else None
+
     class FastVisionModel(FastLanguageModel):
         @staticmethod
         def from_pretrained(*args, **kwargs):
             kwargs.setdefault("text_only", False)
             return FastMLXModel.from_pretrained(*args, **kwargs)
-
-        @staticmethod
-        def for_training(*args, **kwargs):
-            return args[0] if args else None
 
     FastTextModel = FastLanguageModel
     FastModel = FastLanguageModel
@@ -132,12 +127,7 @@ if _IS_MLX:
             )
 
     def is_bfloat16_supported():
-        try:
-            import mlx.core as mx
-            name = mx.device_info().get("device_name", "") or ""
-            return not name.startswith(("Apple M1", "Apple M2"))
-        except Exception:
-            return True
+        return _mlx_runtime.is_bfloat16_supported()
 
     is_bf16_supported = is_bfloat16_supported
 

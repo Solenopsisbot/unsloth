@@ -4,7 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "unsloth"
-dynamic = ["version"]
+# MLX fork: static version so `pip install` works on Apple Silicon without torch
+# (the upstream dynamic version imports a torch-dependent module at build time).
+version = "2026.6.6+mlx"
 description = "2-5X faster training, reinforcement learning & finetuning"
 readme = "README.md"
 requires-python = ">=3.9,<3.15"
@@ -35,8 +37,6 @@ dependencies = [
 [project.scripts]
 unsloth = "unsloth_cli:app"
 
-[tool.setuptools.dynamic]
-version = {attr = "unsloth.models._utils.__version__"}
 
 [tool.setuptools]
 include-package-data = true
@@ -65,6 +65,14 @@ include = ["unsloth*", "unsloth_cli*", "studio", "studio.backend*"]
 exclude = ["images*", "tests*", "*.node_modules", "*.node_modules.*"]
 
 [project.optional-dependencies]
+# Apple Silicon MLX backend (this fork). Pulls no torch/CUDA.
+mlx = [
+    "mlx>=0.20.0 ; (sys_platform == 'darwin' and platform_machine == 'arm64')",
+    "mlx-lm>=0.20.0 ; (sys_platform == 'darwin' and platform_machine == 'arm64')",
+    "transformers",
+    "datasets",
+    "huggingface-hub",
+]
 triton = [
     "triton>=3.0.0 ; ('linux' in sys_platform)",
     "triton-windows ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
